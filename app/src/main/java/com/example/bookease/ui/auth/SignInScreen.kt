@@ -40,7 +40,8 @@ import com.example.bookease.ui.theme.BrandPrimary
 import com.example.bookease.ui.theme.BrandSecondary
 
 @Composable
-fun SignInScreen(onSignIn: () -> Unit) {
+/** [onSignIn] receives the email typed in, or null for "Continue as guest". */
+fun SignInScreen(onSignIn: (email: String?) -> Unit) {
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     val canSubmit = email.isNotBlank() && password.isNotBlank()
@@ -99,13 +100,13 @@ fun SignInScreen(onSignIn: () -> Unit) {
         )
         Spacer(Modifier.height(24.dp))
         Button(
-            onClick = onSignIn,
+            onClick = { onSignIn(email.trim()) },
             enabled = canSubmit,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
         ) { Text("Sign in") }
-        TextButton(onClick = onSignIn) { Text("Continue as guest") }
+        TextButton(onClick = { onSignIn(null) }) { Text("Continue as guest") }
         Spacer(Modifier.height(8.dp))
         Text(
             "Demo build: any email and password will work",

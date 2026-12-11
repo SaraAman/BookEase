@@ -32,6 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,11 +42,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.bookease.di.ServiceLocator
 import com.example.bookease.ui.theme.BrandPrimary
 import com.example.bookease.ui.theme.BrandSecondary
 
 @Composable
 fun ProfileScreen(onSignOut: () -> Unit) {
+    val profile by ServiceLocator.repository.profile.collectAsState()
+    val name = profile?.name?.takeIf { it.isNotBlank() } ?: "Guest"
+    val initials = name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -71,12 +77,15 @@ fun ProfileScreen(onSignOut: () -> Unit) {
                         .background(Brush.linearGradient(listOf(BrandPrimary, BrandSecondary))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("AM", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text(initials, color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
                 }
                 Spacer(Modifier.width(14.dp))
                 Column {
-                    Text("Alex Morgan", style = MaterialTheme.typography.titleLarge)
-                    Text("alex@example.com", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(name, style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        profile?.email ?: "Your details are saved when you book",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Spacer(Modifier.height(6.dp))
                     Box(
                         modifier = Modifier

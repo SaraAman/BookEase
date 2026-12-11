@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -29,16 +31,25 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.bookease.data.BackendException
+import com.example.bookease.data.Customer
 import com.example.bookease.data.model.Slot
 import com.example.bookease.di.ServiceLocator
 import com.example.bookease.util.DateTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private val EMAIL = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
 @Composable
 fun BookingScreen(serviceId: String, onBooked: (String) -> Unit) {
@@ -50,6 +61,18 @@ fun BookingScreen(serviceId: String, onBooked: (String) -> Unit) {
     var selectedDay by remember { mutableStateOf(days.first()) }
     var selectedSlot by remember { mutableStateOf<Long?>(null) }
     var notes by remember { mutableStateOf("") }
+
+    val profile = remember { repo.profile.value }
+    var name by rememberSaveable { mutableStateOf(profile?.name.orEmpty()) }
+    var email by rememberSaveable { mutableStateOf(profile?.email.orEmpty()) }
+    var phone by rememberSaveable { mutableStateOf(profile?.phone.orEmpty()) }
+    var submitting by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    // Same id for every retry of this slot, so n8n can recognise a repeat instead of booking twice.
+    val bookingId = remember(selectedSlot) { repo.newBookingId() }
+    val emailValid = EMAIL.matches(email.trim())
+    val canConfirm = selectedSlot != null && name.isNotBlank() && emailValid && !submitting
 
     val slots = remember(selectedDay, bookingsState) { repo.slotsFor(selectedDay) }
 
@@ -75,6 +98,7 @@ fun BookingScreen(serviceId: String, onBooked: (String) -> Unit) {
                         onClick = {
                             selectedDay = day
                             selectedSlot = null
+                            error = null
                         }
                     )
                 }
@@ -93,7 +117,7 @@ fun BookingScreen(serviceId: String, onBooked: (String) -> Unit) {
                         SlotChip(
                             slot = slot,
                             selected = selectedSlot == slot.startMillis,
-                            onClick = { selectedSlot = slot.startMillis },
+                            onClick = { selectedSlot = slot.startMillis; error = null },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -108,6 +132,44 @@ fun BookingScreen(serviceId: String, onBooked: (String) -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("Anything we should know?") },
                 minLines = 3,
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            Text("Your details", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                if (repo.isLive) "We'll email your confirmation and a reminder before your visit."
+                else "Demo mode: no emails are sent until n8n is connected.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(100) },
+                label = { Text("Full name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it.take(254) },
+                label = { Text("Email") },
+                singleLine = true,
+                isError = email.isNotBlank() && !emailValid,
+                supportingText = if (email.isNotBlank() && !emailValid) {
+                    { Text("Enter a valid email address") }
+                } else null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            OutlinedTextField(
+                value = phone,
+                onValueChange = { phone = it.take(30) },
+                label = { Text("Phone (optional)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
             )
         }
@@ -135,17 +197,45 @@ fun BookingScreen(serviceId: String, onBooked: (String) -> Unit) {
                     Text("Total", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("$${service.price.toInt()}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
                 Button(
                     onClick = {
                         val slot = selectedSlot ?: return@Button
-                        repo.createBooking(serviceId, slot, notes)
-                        onBooked("Booked ${service.name} for ${DateTime.formatDate(slot)} at ${DateTime.formatTime(slot)}")
+                        submitting = true
+                        error = null
+                        scope.launch {
+                            try {
+                                repo.book(serviceId, slot, notes, Customer(name, email, phone), bookingId)
+                                val base = "Booked ${service.name} for ${DateTime.formatDate(slot)} at ${DateTime.formatTime(slot)}"
+                                onBooked(if (repo.isLive) "$base. Confirmation sent to ${email.trim()}" else base)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: BackendException) {
+                                error = e.message
+                            } finally {
+                                submitting = false
+                            }
+                        }
                     },
-                    enabled = selectedSlot != null,
+                    enabled = canConfirm,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
-                ) { Text("Confirm booking") }
+                ) {
+                    if (submitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.height(22.dp).width(22.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Confirming…")
+                    } else {
+                        Text("Confirm booking")
+                    }
+                }
             }
         }
     }

@@ -4,21 +4,23 @@ import com.example.bookease.data.model.Booking
 import com.example.bookease.data.model.BookingStatus
 import com.example.bookease.data.model.Service
 import com.example.bookease.data.model.Slot
+import com.example.bookease.data.model.UserProfile
 import com.example.bookease.util.DateTime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 import kotlin.math.abs
 
 /**
  * Single-business booking data source.
  *
- * Currently in-memory so the app runs instantly for demos. The public surface
- * (StateFlow + suspend-free API) is intentionally Firestore-shaped: swapping the
- * backing store later only touches this class.
+ * Services and the booking list live in memory so the app runs instantly for demos. Creating and
+ * cancelling a booking goes through [backend] first (n8n, or the offline mock), so the local list only
+ * changes once the salon side has accepted it.
  */
-class BookingRepository {
+class BookingRepository(private val backend: BookingBackend) {
 
     private val staff = listOf("Ayesha K.", "Daniel R.", "Meera P.", "Sofia L.", "James T.")
 
@@ -27,6 +29,24 @@ class BookingRepository {
 
     private val _bookings = MutableStateFlow(seedBookings())
     val bookings: StateFlow<List<Booking>> = _bookings.asStateFlow()
+
+    private val _profile = MutableStateFlow<UserProfile?>(null)
+    /** Contact details used to pre-fill the booking form. Null for guests until they book once. */
+    val profile: StateFlow<UserProfile?> = _profile.asStateFlow()
+
+    /** True when bookings really reach n8n (and emails are sent). */
+    val isLive: Boolean get() = backend.isLive
+
+    fun signIn(email: String?) {
+        val clean = email?.trim().orEmpty()
+        _profile.value = if (clean.isEmpty()) null else UserProfile(nameFromEmail(clean), clean)
+    }
+
+    fun signOut() {
+        _profile.value = null
+    }
+
+    fun newBookingId(): String = UUID.randomUUID().toString()
 
     fun service(id: String): Service? = _services.value.firstOrNull { it.id == id }
 
@@ -48,10 +68,24 @@ class BookingRepository {
         return result
     }
 
-    fun createBooking(serviceId: String, startMillis: Long, notes: String): Booking {
+    /**
+     * Confirms the booking with the backend, then adds it to the list. Throws [BackendException]
+     * (with a message for the user) when the backend refuses or can't be reached; nothing is added then.
+     *
+     * Pass the same [bookingId] when retrying the same booking: if the first attempt reached n8n but the
+     * answer was lost, n8n recognises the id instead of reporting the slot as taken.
+     */
+    suspend fun book(
+        serviceId: String,
+        startMillis: Long,
+        notes: String,
+        customer: Customer,
+        bookingId: String = newBookingId()
+    ): Booking {
         val svc = service(serviceId) ?: error("Unknown service: $serviceId")
+        _bookings.value.firstOrNull { it.id == bookingId }?.let { return it }
         val booking = Booking(
-            id = UUID.randomUUID().toString(),
+            id = bookingId,
             serviceId = svc.id,
             serviceName = svc.name,
             price = svc.price,
@@ -59,15 +93,22 @@ class BookingRepository {
             startMillis = startMillis,
             durationMin = svc.durationMin,
             status = BookingStatus.UPCOMING,
-            notes = notes.trim()
+            notes = notes.trim(),
+            customerEmail = customer.email.trim()
         )
-        _bookings.value = _bookings.value + booking
-        return booking
+        backend.confirmBooking(booking, customer)
+        val confirmed = booking.copy(synced = true)
+        _bookings.update { it + confirmed }
+        _profile.value = UserProfile(customer.name.trim(), customer.email.trim(), customer.phone.trim())
+        return confirmed
     }
 
-    fun cancelBooking(id: String) {
-        _bookings.value = _bookings.value.map {
-            if (it.id == id && it.status == BookingStatus.UPCOMING) it.copy(status = BookingStatus.CANCELLED) else it
+    /** Cancels with the backend first (for bookings it knows about), then locally. Throws [BackendException]. */
+    suspend fun cancel(id: String) {
+        val booking = _bookings.value.firstOrNull { it.id == id && it.status == BookingStatus.UPCOMING } ?: return
+        if (booking.synced) backend.cancelBooking(booking.id, booking.customerEmail)
+        _bookings.update { list ->
+            list.map { if (it.id == id && it.status == BookingStatus.UPCOMING) it.copy(status = BookingStatus.CANCELLED) else it }
         }
     }
 
@@ -108,4 +149,10 @@ class BookingRepository {
             )
         )
     }
+
+    private fun nameFromEmail(email: String): String =
+        email.substringBefore('@')
+            .split('.', '_', '-', '+')
+            .filter { it.isNotBlank() && it.none(Char::isDigit) }
+            .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
 }

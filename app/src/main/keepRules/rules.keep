@@ -10,3 +10,7 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+# Retrofit reads the generic return types of N8nApi (ApiEnvelope<T>) at runtime.
+-keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
+-keep,allowobfuscation,allowshrinking interface com.example.bookease.data.remote.N8nApi
+-keep,allowobfuscation,allowshrinking class com.example.bookease.data.remote.ApiEnvelope
